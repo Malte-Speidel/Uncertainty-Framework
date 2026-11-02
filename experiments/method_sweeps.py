@@ -1,4 +1,5 @@
-"""This module contains the code for the confidence based resampling (CBR) NSGA-III experiments with all three methods."""
+"""This module contains the code for sweeping CBR's resampling method itself
+(neighbors/population/generation), for both the NSGA-II and NSGA-III variants."""
 
 # Make other project modules accessible
 import sys
@@ -9,18 +10,16 @@ sys.path.insert(1, os.path.join(os.path.dirname(__file__), ".."))
 # Logging config import
 from config.logging_config import setup_logging
 
-# Import Problems, Algorithms and Callback
-from src.problems.noisy_dtlz import *
-from src.problems.noisy_wfg import *
-from src.problems.noisy_zdt import *
+# Import Algorithms, Callback and problem factory
+from src.algorithms.resampling_adaptations.cbr_nsga2 import CBR_NSGA2
 from src.algorithms.resampling_adaptations.cbr_nsga3 import CBR_NSGA3
 from src.callbacks.cbr_callback import CBR_Callback
+from src.problems.factory import make_problem
 
 # Package imports
 import numpy as np
 
 # Pymoo imports
-from pymoo.core.problem import Problem
 from pymoo.optimize import minimize
 
 # Python imports
@@ -32,7 +31,7 @@ import multiprocessing as mp
 # Results path as global variable
 RESULTS_ROOT = Path(__file__).resolve().parents[1] / "results"
 
-def method_sweep(seed: int, threshold: float, num_neighbors: int, method: str, problem: str, std: float, noise_type: str):
+def method_sweep(seed: int, threshold: float, num_neighbors: int, method: str, algo: str, problem: str, std: float, noise_type: str):
     """Method that starts the experiments with different resampling methods.
 
     Args:
@@ -40,29 +39,21 @@ def method_sweep(seed: int, threshold: float, num_neighbors: int, method: str, p
         threshold (float): Threshold that should be tested.
         num_neighbors (int): Number of neighbors used for UCB formula.
         method (str): Resampling method ("neighbors", "population", or "generation").
-        problem (Problem): Pymoo problem that is to be optimized.
+        algo (str): "cbr_nsga2" or "cbr_nsga3".
+        problem (str): Problem name as a string.
+        std (float): Standard deviation for noise.
+        noise_type (str): Selected noise type.
     """
 
     # Set seeds
     random.seed(seed)
     np.random.seed(seed)
 
-    # Initialize Algorithm, Callback and Problem
-    algo_instance = CBR_NSGA3(resampling_threshold=threshold, num_neighbors=num_neighbors, method=method)
-    problem_instance = None
+    match algo:
+        case "cbr_nsga2": algo_instance = CBR_NSGA2(resampling_threshold=threshold, num_neighbors=num_neighbors, method=method)
+        case "cbr_nsga3": algo_instance = CBR_NSGA3(resampling_threshold=threshold, num_neighbors=num_neighbors, method=method)
 
-    match problem:
-        case "NZDT1": problem_instance = NZDT1(noise_std=std, noise_type=noise_type)
-        case "NZDT2": problem_instance = NZDT2(noise_std=std, noise_type=noise_type)
-        case "NZDT3": problem_instance = NZDT3(noise_std=std, noise_type=noise_type)
-        case "NZDT4": problem_instance = NZDT4(noise_std=std, noise_type=noise_type)
-        case "NZDT5": problem_instance = NZDT5(noise_std=std, noise_type=noise_type)
-        case "NZDT6": problem_instance = NZDT6(noise_std=std, noise_type=noise_type)
-        case "NDTLZ1": problem_instance = NDTLZ1(noise_std=std, noise_type=noise_type)
-        case "NDTLZ2": problem_instance = NDTLZ2(noise_std=std, noise_type=noise_type)
-        case "NDTLZ3": problem_instance = NDTLZ3(noise_std=std, noise_type=noise_type)
-        case "NDTLZ7": problem_instance = NDTLZ7(noise_std=std, noise_type=noise_type)
-
+    problem_instance = make_problem(problem, noise_std=std, noise_type=noise_type)
     callback_instance = CBR_Callback()
 
     minimize(
@@ -78,7 +69,7 @@ def method_sweep(seed: int, threshold: float, num_neighbors: int, method: str, p
 
     path = _result_dir(
         sweep = "method_sweep",
-        algo = type(algo_instance).__name__.lower(),
+        algo = algo,
         problem = problem,
         noise_type = noise_type,
         std = std,
@@ -94,11 +85,11 @@ def _result_dir(sweep: str, algo: str, problem: str, noise_type: str, std: float
 if __name__ == "__main__":
     #setup_logging()
     parser = argparse.ArgumentParser(
-        prog = "Noisy NSGA-III resampling methods sweeps",
-        description = "Runs experiments with different CBR resampling methods."
+        prog = "Noisy CBR resampling methods sweeps",
+        description = "Runs experiments with different CBR resampling methods, for NSGA-II or NSGA-III."
     )
-    parser.add_argument("--algo", type=str, required=True, choices=["cbr"],
-                   help="cbr = CBR-NSGA-III with different methods")
+    parser.add_argument("--algo", type=str, required=True, choices=["cbr_nsga2", "cbr_nsga3"],
+                   help="cbr_nsga2 = CBR-NSGA-II with different methods, cbr_nsga3 = CBR-NSGA-III with different methods")
     parser.add_argument("--problem", type=str, required=True,
                    choices=['NZDT1', 'NZDT2', 'NZDT3', 'NZDT4', 'NZDT6', 'NDTLZ1', 'NDTLZ2', 'NDTLZ3', 'NDTLZ7'])
     parser.add_argument("--std", type=float, required=True)
@@ -119,11 +110,7 @@ if __name__ == "__main__":
 
     seeds = list(range(args.n_seeds))
 
-    if args.algo == "cbr":
-        func = method_sweep
-        tasks = [(s, args.threshold, args.num_neighbors, args.method, args.problem, args.std, args.noise_type) for s in seeds]
+    tasks = [(s, args.threshold, args.num_neighbors, args.method, args.algo, args.problem, args.std, args.noise_type) for s in seeds]
 
-        with mp.Pool(processes=len(seeds)) as pool:
-            pool.starmap(func, tasks)
-    else:
-        parser.error("Only --algo cbr is supported currently.")
+    with mp.Pool(processes=len(seeds)) as pool:
+        pool.starmap(method_sweep, tasks)

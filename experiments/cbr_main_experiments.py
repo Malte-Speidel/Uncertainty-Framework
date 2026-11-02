@@ -16,8 +16,7 @@ from src.algorithms.resampling_adaptations.mocba_nsga3 import MOCBA_NSGA3
 from src.algorithms.resampling_adaptations.static_res_nsga3 import SR_NSGA3
 from src.callbacks.cbr_callback import CBR_Callback
 from src.callbacks.rtea_callback import RTEA_Callback
-from src.problems.noisy_zdt import *
-from src.problems.noisy_dtlz import *
+from src.problems.factory import make_problem
 
 # Import Config
 from config import parameters
@@ -48,21 +47,7 @@ def start_experiment(args: tuple):
     random.seed(seed)
     np.random.seed(seed)
 
-    problem_instance = None
-
-    match problem:
-        case "NZDT1": problem_instance = NZDT1(noise_std = NOISE_LEVELS[noise_level])
-        case "NZDT2": problem_instance = NZDT2(noise_std = NOISE_LEVELS[noise_level])
-        case "NZDT3": problem_instance = NZDT3(noise_std = NOISE_LEVELS[noise_level])
-        case "NZDT4": problem_instance = NZDT4(noise_std = NOISE_LEVELS[noise_level])
-        case "NZDT6": problem_instance = NZDT6(noise_std = NOISE_LEVELS[noise_level])
-        case "NDTLZ1": problem_instance = NDTLZ1(noise_std = NOISE_LEVELS[noise_level])
-        case "NDTLZ2": problem_instance = NDTLZ2(noise_std = NOISE_LEVELS[noise_level])
-        case "NDTLZ3": problem_instance = NDTLZ3(noise_std = NOISE_LEVELS[noise_level])
-        case "NDTLZ7": problem_instance = NDTLZ7(noise_std = NOISE_LEVELS[noise_level])
-        case _: raise ValueError(f"Supplied problem instance name did not match implemented problems.")
-
-    assert problem_instance is not None, f"Problem instance was None after problem should have been selected. Supplied name '{problem}'."
+    problem_instance = make_problem(problem, noise_std = NOISE_LEVELS[noise_level])
 
     algorithm_instance = None
 
