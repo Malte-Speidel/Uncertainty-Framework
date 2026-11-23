@@ -38,7 +38,7 @@ def method_sweep(seed: int, threshold: float, num_neighbors: int, method: str, a
         seed (int): Experiment seed for RNG.
         threshold (float): Threshold that should be tested.
         num_neighbors (int): Number of neighbors used for UCB formula.
-        method (str): Resampling method ("neighbors", "population", or "generation").
+        method (str): Resampling method ("neighbors", "population", "generation", or "pareto").
         algo (str): "cbr_nsga2" or "cbr_nsga3".
         problem (str): Problem name as a string.
         std (float): Standard deviation for noise.
@@ -103,8 +103,8 @@ if __name__ == "__main__":
     parser.add_argument("--num-neighbors", type=int, default=5,
                    help="Number of neighbors used for UCB formula. Defaults to 5.")
     parser.add_argument("--method", type=str, required=True,
-                   choices=["neighbors", "population", "generation"],
-                   help="Resampling method: neighbors, population, or generation.")
+                   choices=["neighbors", "population", "generation", "pareto"],
+                   help="Resampling method: neighbors, population, generation, or pareto.")
 
     args = parser.parse_args()
 
