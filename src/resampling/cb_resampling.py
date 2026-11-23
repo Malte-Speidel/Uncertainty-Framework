@@ -73,7 +73,7 @@ class CB_Resampling(LoggingMixin):
             algo_instance (Algorithm): Instance of the pymoo genetic algorithm.
             threshold (np.ndarray): Threshold for which to re-evaluate (ind.uncertainty >= threshold -> re-eval)
             num_neighbors (int, optional): Number of neighbors used to determine T in UCB formula. Defaults to 5.
-            method (str, optional): Method to calculate T in UCB formula. Options: "neighbors", "population", or "generation". Defaults to "neighbors".
+            method (str, optional): Method to calculate T in UCB formula. Options: "neighbors", "population", "generation", or "pareto". Defaults to "neighbors".
         """
 
         CB_Resampling.logger.debug("Applying CB resampling.")
@@ -83,22 +83,27 @@ class CB_Resampling(LoggingMixin):
 
         assert algo_instance.pop is not None, f"Population of {algo_instance.__class__.__name__} was None but should not have been."
 
-        if method not in ("neighbors", "population", "generation"):
+        if method not in ("neighbors", "population", "generation", "pareto"):
             method = "neighbors"
-
-        # _knn computes neighbor data for the whole population in one pass, so it's
-        # only ever called once per generation here, not once per individual.
-        pop_knn = CB_Resampling._knn(pop = algo_instance.pop, k = num_neighbors) if method == "neighbors" else None
+            print(f"WARNING: Selected method was not in the predefined ones. Switching to neighbors.")
 
         # Calculate T values and the indicator value --> Decide if resampling is necessary
+        # KNN is computed once per generation (not per individual) -- it doesn't
+        # depend on i, and _knn itself is O(n^2), so recomputing it inside the loop
+        # made this O(n^3) per generation for the "neighbors" method.
+        if method == "neighbors":
+            pop_knn = CB_Resampling._knn(pop = algo_instance.pop, k = num_neighbors)
+
         for i, ind in enumerate(algo_instance.pop):
             match method:
                 case "neighbors":
-                    T = pop_knn[i][2]  # Use the pre-calculated neighbor sum from _knn
+                    T = pop_knn[i][2]
                 case "population":
                     T = CB_Resampling._get_total_evals(algo_instance.pop)
                 case "generation":
                     T = algo_instance.evaluator.n_eval
+                case "pareto":
+                    T = CB_Resampling._get_pareto_reevals(algo_instance)
 
             CB_Resampling.logger.debug(f"T value: {T}")
             uncertainty_indicator = np.sqrt(2*np.log(T)/ind.n_evals)
@@ -257,3 +262,24 @@ class CB_Resampling(LoggingMixin):
 
             CB_Resampling.logger.debug(f"Calculated mean was {mean_threshold} ...")
         return mean_threshold
+
+
+    @staticmethod
+    def _get_pareto_reevals(algo_instance: Algorithm) -> np.ndarray:
+        """Returns total number of re-evaluations for the current Pareto front.
+
+        Args:
+            algo_instance (Algorithm): Instance of the current algorithm."""
+
+        # Safety checks
+        assert algo_instance.pop is not None and len(algo_instance.pop) > 0, f"The supplied algorithm instance did not have a population (was None or had length 0)."
+        assert algo_instance.n_gen is not None, f"Generation counter in algorithm instance was None. It should be a positive integer."
+        assert algo_instance.problem is not None, f"Problem of the supplied algorithm instance was None."
+
+        # Get the individuals that are on the Pareto front
+        pareto_inds = algo_instance.pop[algo_instance.pop.get("rank") == 0]
+
+        # Get the total number of re-evaluations for the Pareto front
+        total_reevals = np.sum([ind.n_evals for ind in pareto_inds])
+
+        return total_reevals
