@@ -39,6 +39,29 @@ class CBR_Callback(Callback, LoggingMixin):
         self.igd_plus = []
         self.gd_plus = []
         self.noise_misinfo = []
+
+        # Returned set: non-dominated by the estimates, scored without filtering by the true values
+        self.returned_fronts = [] # True F values of the returned set
+        self.returned_n_evals = [] # Samples of every solution in the returned set
+        self.returned_igd_plus = []
+        self.returned_gd_plus = []
+
+        # Resampling behaviour, only filled for CBR, None for other algorithms
+        self.parents = [] # Parents that could be resampled in this generation
+        self.parents_resampled = []
+        self.T_start = [] # T of the pareto method before and after the resampling loop, None for other methods
+        self.T_end = []
+        self.chances_by_n = [] # Index = samples a parent had when the resampling decision was made
+        self.taken_by_n = []
+        self.discarded_by_n = [] # Index = final samples of the solutions that left in this generation
+
+        # Population at the end of the previous generation, these are the parents of the next one
+        self._previous_parents = None
+        self._previous_n_evals = None
+        self._previous_front = None
+        self._previous_T = None
+        self._previous_n_eval = None
+
         self.logger.info(f"Instance of {self.__class__.__name__} created.")
         super().__init__()
 
@@ -70,16 +93,97 @@ class CBR_Callback(Callback, LoggingMixin):
         self.igd_plus.append(self.calculate_igd_plus(true_pf = algorithm.problem.pareto_front(), approx_pf = clean_front))
         self.gd_plus.append(self.calculate_gd_plus(true_pf = algorithm.problem.pareto_front(), approx_pf = clean_front))
         self.noise_misinfo.append(self.calculate_noise_misinfo(algorithm=algorithm))
+        self._log_returned_set(algorithm=algorithm, clean_pop=clean_pop)
+        self._log_resampling(algorithm=algorithm)
 
         self.logger.debug(f"Callback collected metrics, Ammount --> Means:{len(self.means)}, Suggested Thresholds: {len(self.suggested_thresholds)}, Re-Evaluations: {len(self.re_evaluations)}.")
         return super().notify(algorithm)
+
+    def _log_returned_set(self, algorithm: Algorithm, clean_pop: np.ndarray) -> None:
+        """Scores the set the algorithm would return without knowing the true values.
+
+        That is every individual of the population that is non-dominated based on its estimate
+        (F is the running mean). algorithm.opt is not used, for NSGA-III it only holds part of this set.
+
+        Args:
+            algorithm (Algorithm): Instance of the running algorithm.
+            clean_pop (np.ndarray): True F values of the whole population, in population order."""
+
+        front = NonDominatedSorting().do(F = algorithm.pop.get("F"), only_non_dominated_front = True)
+        returned_front = clean_pop[front]
+
+        self.returned_fronts.append(returned_front)
+        self.returned_n_evals.append(np.array([ind.n_evals for ind in algorithm.pop[front]]))
+        self.returned_igd_plus.append(self.calculate_igd_plus(true_pf = algorithm.problem.pareto_front(), approx_pf = returned_front))
+        self.returned_gd_plus.append(self.calculate_gd_plus(true_pf = algorithm.problem.pareto_front(), approx_pf = returned_front))
+
+    def _log_resampling(self, algorithm: Algorithm) -> None:
+        """Logs which parents CBR resampled in this generation and how many samples solutions leave with.
+
+        pymoo hands the same Individual objects from one generation to the next, so the parents
+        saved at the end of the previous generation show their new n_evals now.
+
+        Args:
+            algorithm (Algorithm): Instance of the running algorithm."""
+
+        parents = parents_resampled = T_start = T_end = None
+        chances_by_n = taken_by_n = discarded_by_n = None
+
+        # Only CBR resamples parents at most once per generation and creates offspring with a single sample
+        if hasattr(algorithm, "resampling_threshold"):
+            n_eval = algorithm.evaluator.n_eval
+
+            if self._previous_parents is None:
+                # First generation, nothing could be resampled yet
+                parents, parents_resampled = 0, 0
+                chances_by_n, taken_by_n = np.zeros(0, dtype = int), np.zeros(0, dtype = int)
+                discarded_by_n = np.array([0, n_eval - len(algorithm.pop)])
+            else:
+                n_before = self._previous_n_evals
+                n_after = np.array([ind.n_evals for ind in self._previous_parents])
+                resampled = n_after - n_before
+
+                parents = len(self._previous_parents)
+                parents_resampled = int(resampled.sum())
+                chances_by_n = np.bincount(n_before)
+                taken_by_n = np.bincount(n_before[resampled == 1], minlength = len(chances_by_n))
+
+                current_ids = {id(ind) for ind in algorithm.pop}
+                previous_ids = {id(ind) for ind in self._previous_parents}
+                offspring = n_eval - self._previous_n_eval - parents_resampled
+
+                # Parents that did not survive have their final sample count
+                left = np.array([id(ind) not in current_ids for ind in self._previous_parents])
+                discarded_by_n = np.bincount(n_after[left], minlength = 2)
+                # Offspring that did not survive right away only ever had one sample
+                discarded_by_n[1] += offspring - len(current_ids - previous_ids)
+
+                if algorithm.method == "pareto":
+                    # T grows by one inside the loop for every resampled rank 0 parent
+                    T_start = self._previous_T
+                    T_end = T_start + int(resampled[self._previous_front].sum())
+
+            self._previous_parents = list(algorithm.pop)
+            self._previous_n_evals = np.array([ind.n_evals for ind in algorithm.pop])
+            self._previous_n_eval = n_eval
+            if algorithm.method == "pareto":
+                self._previous_front = np.asarray(algorithm.pop.get("rank") == 0, dtype = bool)
+                self._previous_T = int(CB_Resampling._get_pareto_reevals(algorithm))
+
+        self.parents.append(parents)
+        self.parents_resampled.append(parents_resampled)
+        self.T_start.append(T_start)
+        self.T_end.append(T_end)
+        self.chances_by_n.append(chances_by_n)
+        self.taken_by_n.append(taken_by_n)
+        self.discarded_by_n.append(discarded_by_n)
 
     def save_data(self, data_path: str= f"{Path(__file__).resolve().parents[2]}/data/results.pkl", wipe_old_data = True):
         """Function that saves the current data of the callback to a predefined path.
 
         Splits the data into two files: `data_path` gets everything the analysis
         scripts actually read (clean_fronts, igd_plus, gd_plus, evaluations_per_gen,
-        re_evaluations, noise_misinfo), while "means" and "suggested_thresholds" --
+        re_evaluations, noise_misinfo) plus the returned set and resampling logs, while "means" and "suggested_thresholds" --
         full-population, per-generation arrays that dwarf everything else and that
         neither main_analysis.py nor tau_sweep_analysis.py reads -- go to a sibling
         "<stem>.extras.pkl" file. Nothing is discarded (no need to rerun experiments
@@ -100,14 +204,25 @@ class CBR_Callback(Callback, LoggingMixin):
         self.logger.debug(f"Creating data directory at {data_dir}")
         os.makedirs(data_dir, exist_ok = True)
 
-        # Core columns -- small, used by every analysis script.
+        # Core columns -- everything except the full-population arrays.
         core_dict = {
             "clean_fronts": self.clean_fronts,
             "re_evaluations": self.re_evaluations,
             "evaluations_per_gen": self.evaluations_per_gen,
             "igd_plus": self.igd_plus,
             "gd_plus": self.gd_plus,
-            "noise_misinfo": self.noise_misinfo
+            "noise_misinfo": self.noise_misinfo,
+            "returned_fronts": self.returned_fronts,
+            "returned_n_evals": self.returned_n_evals,
+            "returned_igd_plus": self.returned_igd_plus,
+            "returned_gd_plus": self.returned_gd_plus,
+            "parents": self.parents,
+            "parents_resampled": self.parents_resampled,
+            "T_start": self.T_start,
+            "T_end": self.T_end,
+            "chances_by_n": self.chances_by_n,
+            "taken_by_n": self.taken_by_n,
+            "discarded_by_n": self.discarded_by_n,
         }
 
         # Extra columns -- full-population per-generation data, currently unused
